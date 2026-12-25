@@ -30,3 +30,9 @@ the installed copy and the newest zip should all match after a release.
 2. Syntax-check with `node --check chat-translate.js`. There is no automated test suite.
 3. Test in Sauce: quit it completely and reopen it. Mods are read only at startup, so closing the Chat window isn't enough.
 4. Build the new zip with the layout above.
+
+## Michael's preferences
+
+- Make edits in the installed copy, `Documents\SauceMods\chat-translate`. Then copy all the files here and save the new
+  zip here too. This repo is the second save location, not the place to edit first.
+- Keep the credit line as "Michael B - Thanks to ZDR, Dwgz, WoW, and WBR500".
