@@ -11,6 +11,7 @@ By Michael B. Thanks to ZDR, Dwgz, WoW, and WBR500.
 - **Click a translated message** to switch between the translation and the original. Hovering shows the original too.
 - Messages already in your language are left alone.
 - **Rider names are never translated.** Names of chat senders and nearby riders (plus a short built-in list, e.g. Sereena and Jonnie) are kept exactly as written, and a message that's only a name isn't translated at all. To keep any other word, **right-click it in a chat message and choose “Never translate”**. Your saved words are listed at the top of the translate button's menu; click one to remove it.
+- **Web addresses become links.** Any `https://…` or `www.…` address in a message, translated or not, is clickable and opens in your computer's default browser. Web addresses are left out of the text sent for translation, so they can't be changed.
 - Pick your language (or turn translation **Off**) with the **translate** button in the Chat window's title bar. It defaults to your computer's language.
 
 ## Install
@@ -35,7 +36,7 @@ To uninstall, quit Sauce and delete the `chat-translate` folder (or turn the mod
 
 ## Privacy
 
-To translate a message, its text is sent to Google Translate's public web endpoint. If Google refuses the request, the text goes to the free MyMemory translation API instead. Rider names in a message are replaced with a placeholder before sending, and nothing else is sent: no rider IDs or other data. MyMemory's free tier has a daily character limit; if it's reached, untranslated messages simply stay in their original language.
+To translate a message, its text is sent to Google Translate's public web endpoint. If Google refuses the request, the text goes to the free MyMemory translation API instead. Rider names and web addresses in a message are replaced with placeholders before sending, and nothing else is sent: no rider IDs or other data. MyMemory's free tier has a daily character limit; if it's reached, untranslated messages simply stay in their original language.
 
 ## Limitations
 

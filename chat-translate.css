@@ -73,3 +73,13 @@
     margin-top: 0.2em;
     padding-top: 0.4em;
 }
+
+.entry .message > .chunk a.s4z-link {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+    cursor: pointer;
+    pointer-events: auto;
+    word-break: break-all;
+}
+.entry .message > .chunk a.s4z-link:hover { opacity: 0.75; }

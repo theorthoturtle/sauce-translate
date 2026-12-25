@@ -4,6 +4,7 @@
  * Replaces each chat message that is not in your chosen language with its translation,
  * marked with a flag + language badge. Click a translated message to toggle the original.
  * Rider names are never translated; right-click any word to never translate it.
+ * Web addresses in messages become links that open in the computer's default browser.
  */
 (function() {
     'use strict';
@@ -232,6 +233,85 @@
         return {text: out.join(''), source};
     }
 
+    // ---------- Links ----------
+    // http(s):// and www. addresses become <a external> links. Sauce's own preload opens any
+    // <a external href> in the computer's default browser instead of inside Sauce.
+    const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"']+/gi;
+    const TRAILING = /[.,;:!?)\]}'"]+$/;
+    const URL_TOKEN = /ZQU\s?(\d+)/gi;
+
+    function safeHref(raw) {
+        try {
+            const u = new URL(/^www\./i.test(raw) ? 'https://' + raw : raw);
+            return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null;
+        } catch(e) {
+            return null;
+        }
+    }
+
+    // Each web address in text, without trailing punctuation ("see zwift.com." -> "zwift.com").
+    function* urlsIn(text) {
+        for (const m of text.matchAll(URL_RE)) {
+            const raw = m[0].replace(TRAILING, '');
+            if (raw && safeHref(raw)) {
+                yield {raw, index: m.index};
+            }
+        }
+    }
+
+    // Text with its web addresses turned into links, as nodes to put in a message.
+    function linkified(text) {
+        const out = [];
+        let last = 0;
+        for (const {raw, index} of urlsIn(text)) {
+            if (index > last) {
+                out.push(text.slice(last, index));
+            }
+            const a = document.createElement('a');
+            a.className = 's4z-link';
+            a.href = safeHref(raw);
+            a.setAttribute('external', '');
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.title = a.href;
+            a.textContent = raw;
+            out.push(a);
+            last = index + raw.length;
+        }
+        if (last < text.length) {
+            out.push(text.slice(last));
+        }
+        return out;
+    }
+
+    const stripUrls = text => text.replace(URL_RE, ' ');
+
+    // Swap web addresses for "ZQU0", "ZQU1"... so the translator can't change them.
+    function maskUrls(text) {
+        const urls = [];
+        let masked = '', last = 0;
+        for (const {raw, index} of urlsIn(text)) {
+            masked += text.slice(last, index) + `ZQU${urls.length}`;
+            urls.push(raw);
+            last = index + raw.length;
+        }
+        return {masked: masked + text.slice(last), urls};
+    }
+
+    function unmaskUrls(text, urls) {
+        const used = new Set();
+        let out = text.replace(URL_TOKEN, (m, i) => {
+            const u = urls[Number(i)];
+            if (u == null) {
+                return m;
+            }
+            used.add(Number(i));
+            return u;
+        });
+        const lost = urls.filter((_, i) => !used.has(i));   // translator dropped one: keep it anyway
+        return lost.length ? out + ' ' + lost.join(' ') : out;
+    }
+
     // ---------- Flags ----------
     // Languages spoken mainly in one country get that country's flag. Everything else (English,
     // Spanish, French, German, Portuguese, Arabic, Russian, Chinese...) uses the rider's own flag.
@@ -315,7 +395,10 @@
         if (chunk.classList.contains('s4z-has-tr')) {
             chunk.classList.remove('s4z-translated', 's4z-has-tr');
             chunk.removeAttribute('title');
-            chunk.textContent = chunk._s4zOrig;
+        }
+        if (!chunk._s4zLinked || chunk.querySelector('.s4z-tr-badge')) {
+            chunk.replaceChildren(...linkified(chunk._s4zOrig));
+            chunk._s4zLinked = true;
         }
     }
 
@@ -328,7 +411,7 @@
         code.className = 's4z-tr-code-btn';
         code.textContent = st.lang ? st.lang.split('-')[0].toUpperCase() : '??';
         badge.append(makeFlag(st.flag), code);
-        chunk.replaceChildren(badge, ' ' + (showingOriginal ? chunk._s4zOrig : st.text));
+        chunk.replaceChildren(badge, ' ', ...linkified(showingOriginal ? chunk._s4zOrig : st.text));
         chunk.classList.toggle('s4z-translated', !showingOriginal);
         chunk.classList.add('s4z-has-tr');
         chunk.title = showingOriginal ? 'Click to show translation' :
@@ -338,6 +421,9 @@
     // Clicking anywhere on a translated message toggles it.
     // (Double-click still reaches Sauce's "watch this rider" handler; two toggles cancel out.)
     document.addEventListener('click', ev => {
+        if (ev.target.closest?.('a.s4z-link')) {
+            return;   // a link: Sauce opens it in the browser; don't toggle the message
+        }
         const chunk = ev.target.closest?.(CHUNK_SEL + '.s4z-has-tr');
         if (chunk && chunk._s4zTr) {
             chunk._s4zShowOriginal = !chunk._s4zShowOriginal;
@@ -350,12 +436,17 @@
         const text = originalText(chunk);
         restoreOriginal(chunk);
         chunk._s4zTarget = target;
-        if (target === 'off' || !HAS_WORD.test(text)) {   // also skips emoji/number-only messages
+        const {masked, urls} = maskUrls(text);
+        // Also skips emoji/number-only messages and messages that are only a web address.
+        if (target === 'off' || !HAS_WORD.test(masked.replace(URL_TOKEN, ' '))) {
             return;
         }
         addName(chunk.closest('.entry')?.querySelector('.header .name')?.textContent);
         try {
-            const res = await translateKeepingNames(text, target);
+            let res = await translateKeepingNames(masked, target);
+            if (res && urls.length) {
+                res = {...res, text: unmaskUrls(res.text, urls)};
+            }
             const stale = () => chunk._s4zTarget !== target || !chunk.isConnected;
             if (!res || stale() || sameLang(res.source, target) || !res.text || norm(res.text) === norm(text)) {
                 return;
@@ -474,7 +565,7 @@
         }
         ev.preventDefault();
         ev.stopPropagation();
-        const words = wordsOf(originalText(chunk));
+        const words = wordsOf(stripUrls(originalText(chunk)));
         // The clicked word only counts if it's in the original (a translation may already have changed it).
         const clicked = wordAt(ev.clientX, ev.clientY, chunk);
         const pick = clicked && words.find(w => lc(w) === lc(clicked));
