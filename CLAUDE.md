@@ -9,6 +9,7 @@ Translates Zwift chat inside Sauce's Chat window. Plain JavaScript and CSS, no b
 | `chat-translate.js` | Everything: translation, language badges, name protection, title-bar menu |
 | `chat-translate.css` | Styles |
 | `chat-translate-x.y.z.zip` | Release package: one `chat-translate/` folder with the js, css, manifest, README and LICENSE |
+| `tests/` | Automated tests, run against a stand-in for Sauce's chat page. Never goes in the zip or the installed copy |
 
 ## Repo copy and installed copy
 
@@ -27,7 +28,8 @@ the installed copy and the newest zip should all match after a release.
 ## Making a change
 
 1. Bump `version` in `manifest.json`; update `README.md` if behavior changed.
-2. Syntax-check with `node --check chat-translate.js`. There is no automated test suite.
+2. Syntax-check with `node --check chat-translate.js`, then run the tests with `node --test` (Node 22 or newer, nothing to
+   install). Tests marked `todo` are known bugs: they are listed as failing but don't fail the run.
 3. Test in Sauce: quit it completely and reopen it. Mods are read only at startup, so closing the Chat window isn't enough.
 4. Build the new zip with the layout above.
 
