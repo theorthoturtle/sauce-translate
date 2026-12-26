@@ -48,6 +48,8 @@
     const CACHE_MAX = 500;
     const MAX_PARALLEL = 4;          // never fire more than this many requests at once
     const cache = new Map();         // key -> Promise<{text, source}>, most recently used last
+    const REFUSED_PAUSE = 5 * 60 * 1000;  // leave Google alone this long after it refuses (e.g. HTTP 429)
+    const BRIEF_PAUSE = 5 * 1000;         // ... and after a dropped connection or server hiccup
     let googleBlockedUntil = 0;
     let active = 0;
     const waiting = [];
@@ -67,11 +69,19 @@
         }
     }
 
+    // `refused`: the service answered and said no (rate limit, quota, bad request), so asking again
+    // soon is pointless. Errors without it (no connection, HTTP 5xx) are usually over quickly.
+    function serviceError(service, status, detail = status) {
+        const e = new Error(`${service} ${detail}`);
+        e.refused = status >= 400 && status < 500 && status !== 408;
+        return e;
+    }
+
     async function viaGoogle(text, target) {
         const r = await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=auto' +
             `&tl=${encodeURIComponent(target)}&q=${encodeURIComponent(text)}`);
         if (!r.ok) {
-            throw new Error(`google ${r.status}`);
+            throw serviceError('google', r.status);
         }
         const data = await r.json();
         return {
@@ -93,11 +103,11 @@
         const r = await fetch('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) +
             `&langpair=autodetect|${encodeURIComponent(target)}`);
         if (!r.ok) {
-            throw new Error(`mymemory ${r.status}`);
+            throw serviceError('mymemory', r.status);
         }
         const data = await r.json();
         if (String(data.responseStatus) !== '200') {
-            throw new Error(`mymemory ${data.responseDetails || data.responseStatus}`);
+            throw serviceError('mymemory', Number(data.responseStatus), data.responseDetails || data.responseStatus);
         }
         return {
             text: decodeEntities(data.responseData.translatedText),
@@ -119,7 +129,8 @@
                     return await viaGoogle(text, target);
                 } catch(e) {
                     console.warn('Chat Translate: Google failed, falling back', e);
-                    googleBlockedUntil = Date.now() + 5 * 60 * 1000;
+                    googleBlockedUntil = Math.max(googleBlockedUntil,
+                        Date.now() + (e.refused ? REFUSED_PAUSE : BRIEF_PAUSE));
                 }
             }
             return viaMyMemory(text, target);
@@ -431,23 +442,49 @@
         }
     }, true);
 
-    async function processChunk(chunk) {
+    // Messages that neither service could translate are tried again, a limited number of times.
+    const RETRY_DELAYS = [10, 40, 120].map(s => s * 1000);
+
+    function retryLater(chunk, attempt, error) {
+        if (attempt >= RETRY_DELAYS.length) {
+            console.error('Chat Translate: giving up on a message', error);
+            return;
+        }
+        let delay = RETRY_DELAYS[attempt];
+        if (error.refused) {   // MyMemory won't help either: wait until Google may be asked again
+            delay = Math.max(delay, googleBlockedUntil - Date.now() + 1000);
+        }
+        console.warn(`Chat Translate: retrying a message in ${Math.round(delay / 1000)}s`, error);
+        chunk._s4zRetry = setTimeout(() => chunk.isConnected && processChunk(chunk, attempt + 1), delay);
+    }
+
+    async function processChunk(chunk, attempt = 0) {
+        clearTimeout(chunk._s4zRetry);
+        const run = chunk._s4zRun = (chunk._s4zRun || 0) + 1;
+        // Removed, or processed again since (language or kept words changed): drop this run.
+        const stale = () => chunk._s4zRun !== run || !chunk.isConnected;
         const target = prefs.target;
         const text = originalText(chunk);
         restoreOriginal(chunk);
-        chunk._s4zTarget = target;
         const {masked, urls} = maskUrls(text);
         // Also skips emoji/number-only messages and messages that are only a web address.
         if (target === 'off' || !HAS_WORD.test(masked.replace(URL_TOKEN, ' '))) {
             return;
         }
         addName(chunk.closest('.entry')?.querySelector('.header .name')?.textContent);
+        let res;
         try {
-            let res = await translateKeepingNames(masked, target);
+            res = await translateKeepingNames(masked, target);
+        } catch(e) {
+            if (!stale()) {
+                retryLater(chunk, attempt, e);
+            }
+            return;
+        }
+        try {
             if (res && urls.length) {
                 res = {...res, text: unmaskUrls(res.text, urls)};
             }
-            const stale = () => chunk._s4zTarget !== target || !chunk.isConnected;
             if (!res || stale() || sameLang(res.source, target) || !res.text || norm(res.text) === norm(text)) {
                 return;
             }
