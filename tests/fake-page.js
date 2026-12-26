@@ -156,17 +156,19 @@ function fakeFetch(requests, services) {
  *   services  {google, mymemory}: each gets the text sent and returns {text, source}, httpError(n),
  *             {raw: body}, or throws. A service left out fails if it is called.
  *   messages  messages already on the page at startup: {from, text}
- *   nearby    names of nearby riders, or a function returning a promise of what Sauce would answer
+ *   nearby    names of nearby riders ('First Last' or ['First', 'Last']), or a function returning a promise of what Sauce would answer
  *   prefs     saved settings
+ *   hidden    whether the window is hidden
  */
 async function openChat({services = {}, messages = [], nearby = [], prefs = {target: 'en'},
-    pathname = '/pages/chat.html'} = {}) {
+    pathname = '/pages/chat.html', hidden = false} = {}) {
     const sauce = await import(new URL('src/common.mjs', FAKE_SAUCE));
     sauce.state.nearby = typeof nearby === 'function' ? nearby :
-        async () => nearby.map(name => ({athlete: {sanitizedName: name.split(' ')}}));
+        async () => nearby.map(name => ({athlete: {sanitizedName: Array.isArray(name) ? name : name.split(' ')}}));
 
     const observers = [];
     const listeners = [];
+    const windowListeners = [];
     const requests = [];
     const logs = [];
     let now = Date.parse('2026-01-01T12:00:00Z');
@@ -186,7 +188,7 @@ async function openChat({services = {}, messages = [], nearby = [], prefs = {tar
     Object.assign(document, {
         isRoot: true,
         readyState: 'complete',
-        hidden: false,
+        hidden,
         createElement: tag => el(tag),
         createTextNode: text => new FakeText(text),
         addEventListener: (type, fn) => listeners.push({type, fn}),
@@ -231,7 +233,7 @@ async function openChat({services = {}, messages = [], nearby = [], prefs = {tar
             error: (...args) => logs.push(args),
         },
         URL,
-        addEventListener() {},
+        addEventListener: (type, fn) => windowListeners.push({type, fn}),
     };
     sandbox.window = sandbox;
     script.runInNewContext(sandbox);
@@ -259,6 +261,15 @@ async function openChat({services = {}, messages = [], nearby = [], prefs = {tar
         async click(target) {
             for (const {type, fn} of listeners) {
                 if (type === 'click') fn({target, stopPropagation() {}});
+            }
+            await settle();
+        },
+        /** Saves settings the way another open Chat window would. */
+        async changePrefs(next) {
+            const key = 's4z-chat-translate-v1';
+            sandbox.localStorage.setItem(key, JSON.stringify(next));
+            for (const {type, fn} of windowListeners) {
+                if (type === 'storage') fn({key});
             }
             await settle();
         },

@@ -33,6 +33,36 @@ describe('rider names', () => {
         assert.equal(shownText(chunk), 'where is Friedhelm Vogel?');
     });
 
+    // Each of these names is learned from the rider's own first message.
+    for (const [kind, rider, message, sent] of [
+        ['two-letter', 'Bo Lindqvist', 'Bo ist stark', 'ZQX0 ist stark'],
+        ['two-letter possessive', 'Bo Lindqvist', "Bo's Rad", "ZQX0's Rad"],
+        ['two-character Japanese', '\u7530\u4e2d', '\u7530\u4e2d ist stark', 'ZQX0 ist stark'],
+        ['ending in digits', 'Klaus77', 'Klaus77 ist stark', 'ZQX0 ist stark'],
+        ['ending in digits, written in lower case', 'Klaus77', 'klaus77 ist stark', 'ZQX0 ist stark'],
+        ['ending in digits, written without them', 'Klaus77', 'Klaus ist stark', 'ZQX0 ist stark'],
+        ['starting with a digit', '4Bo', '4bo ist stark', 'ZQX0 ist stark'],
+    ]) {
+        test(`a name is protected: ${kind}`, async () => {
+            const chat = await openChat({services: {google: text => ({text: `translated ${text}`, source: 'de'})}});
+            await chat.post(rider, 'hallo zusammen');
+            const chunk = await chat.post('Anna', message);
+            assert.equal(chat.sent().at(-1), sent);
+            assert.equal(shownText(chunk), `translated ${message}`);
+        });
+    }
+
+    test('short everyday words are still translated when they are also part of a name', async () => {
+        const chat = await openChat({
+            nearby: [['Carlos', 'De La Cruz'], ['Bo', 'Lindqvist'], ['Team', '2024']],
+            services: {google: text => ({text: `translated ${text}`, source: 'es'})},
+        });
+        await chat.post('Anna', 'De nada');         // "De" is only part of a surname
+        await chat.post('Anna', 'bo que va');       // lower case: not taken for the rider Bo
+        await chat.post('Anna', 'listo para 2024'); // a number is not a name
+        assert.deepEqual(chat.sent(), ['De nada', 'bo que va', 'listo para 2024']);
+    });
+
     test('a possessive name is protected', async () => {
         const chat = await openChat({services: {google: knows({"ZQX0's Rad ist neu": "ZQX0's bike is new"})}});
         const chunk = await chat.post('Anna', "Jonnie's Rad ist neu");
@@ -230,33 +260,57 @@ describe('clicking a message', () => {
     });
 });
 
-// These break the "rider names never leave the computer" rule in version 1.6.0.
-// "todo" reports them without failing the run. Remove the option from a test once its bug is fixed.
-describe('known bugs', () => {
-    const echo = text => ({text: `translated ${text}`, source: 'de'});
-    const leaks = (chat, name) => chat.sent().filter(text => text.includes(name));
+describe('waiting for the list of nearby riders', () => {
+    const google = text => ({text: text.replace('wo ist', 'where is'), source: 'de'});
+    const messages = [{from: 'Anna', text: 'wo ist Friedhelm?'}];
+    const friedhelm = [{athlete: {sanitizedName: ['Friedhelm', 'Vogel']}}];
 
-    test('a two-letter name is not sent', {todo: 'names under 3 letters are ignored'}, async () => {
-        const chat = await openChat({services: {google: echo}});
-        await chat.post('Bo Lindqvist', 'Hallo zusammen');
-        await chat.post('Anna', 'Bo ist stark');
-        assert.deepEqual(leaks(chat, 'Bo'), []);
+    test('a nearby name in a message already on screen at startup is protected', async () => {
+        const chat = await openChat({nearby: ['Friedhelm Vogel'], services: {google}, messages});
+        assert.deepEqual(chat.sent(), ['wo ist ZQX0?']);
+        assert.equal(shownText(chat.chunks[0]), 'where is Friedhelm?');
     });
 
-    test('a name containing a digit is not sent', {todo: 'names with digits are ignored'}, async () => {
-        const chat = await openChat({services: {google: echo}});
-        await chat.post('Klaus77', 'Hallo zusammen');
-        await chat.post('Anna', 'Klaus77 ist stark');
-        assert.deepEqual(leaks(chat, 'Klaus77'), []);
+    test('also when the window starts out hidden', async () => {
+        const chat = await openChat({nearby: ['Friedhelm Vogel'], services: {google}, messages, hidden: true});
+        assert.deepEqual(chat.sent(), ['wo ist ZQX0?']);
     });
 
-    test('a nearby name in a message already on screen at startup is not sent',
-        {todo: 'startup does not wait for the list of nearby riders'}, async () => {
-            const chat = await openChat({
-                nearby: ['Friedhelm Vogel'],
-                services: {google: echo},
-                messages: [{from: 'Anna', text: 'wo ist Friedhelm?'}],
-            });
-            assert.deepEqual(leaks(chat, 'Friedhelm'), []);
-        });
+    test('nothing is sent until a slow list arrives', async () => {
+        let arrive;
+        const nearby = () => new Promise(resolve => { arrive = resolve; });
+        const chat = await openChat({nearby, services: {google}, messages});
+        assert.deepEqual(chat.sent(), []);
+        arrive(friedhelm);
+        await chat.advance(0);
+        assert.deepEqual(chat.sent(), ['wo ist ZQX0?']);
+    });
+
+    test('the list is asked for again soon if Sauce is not ready', async () => {
+        let ready = false;
+        const nearby = async () => {
+            if (!ready) throw new Error('not ready');
+            return friedhelm;
+        };
+        const chat = await openChat({nearby, services: {google}, messages});
+        assert.deepEqual(chat.sent(), []);
+        ready = true;
+        await chat.advance(3000);
+        assert.deepEqual(chat.sent(), ['wo ist ZQX0?']);
+    });
+
+    test('messages are translated anyway if the list never arrives', async () => {
+        const chat = await openChat({nearby: () => new Promise(() => {}), services: {google},
+            messages: [{from: 'Anna', text: 'wo ist das Ziel?'}]});
+        await chat.advance(15 * 1000);
+        assert.equal(shownText(chat.chunks[0]), 'where is das Ziel?');
+    });
+
+    test('a fresh list is loaded when translation is turned on', async () => {
+        const chat = await openChat({prefs: {target: 'off'}, nearby: ['Friedhelm Vogel'], services: {google}, messages});
+        await chat.advance(MINUTE);
+        assert.deepEqual(chat.sent(), []);
+        await chat.changePrefs({target: 'en'});
+        assert.deepEqual(chat.sent(), ['wo ist ZQX0?']);
+    });
 });
