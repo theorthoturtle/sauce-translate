@@ -150,29 +150,47 @@
     const ALWAYS_KEEP = ['Sereena', 'Jonnie'];   // kept even when that rider isn't nearby or chatting
     const NAMES_MAX = 3000;                      // most recently seen names are kept
     const knownNames = new Set();                // lowercase single words
-    const NAME_WORD = /^\p{L}[\p{L}'’]*$/u;
     const TRIM_QUOTES = /^['’]+|['’]+$/g;
+    const HAS_LETTER = /\p{L}/u;
+    const HAS_DIGIT = /\p{N}/u;
+    // Two-letter words that link surnames ("de la Cruz"). They are too common in messages to keep,
+    // unless the rider's name starts with one ("Al Smith").
+    const PARTICLES = new Set(['af', 'al', 'av', 'da', 'de', 'di', 'do', 'du', 'el', 'la', 'le', 'lo', 'of', 'te', 'zu']);
 
+    function addNameWord(w) {
+        const k = lc(w);
+        knownNames.delete(k);                    // re-insert = mark as recently seen
+        knownNames.add(k);
+    }
+
+    // `name` is a rider's whole name. Single letters and plain numbers in it are not kept.
     function addName(name) {
-        for (const raw of String(name || '').split(/[\s.,;:/|()[\]{}<>_+=*#@!?"-]+/)) {
-            const w = raw.replace(TRIM_QUOTES, '');
-            if (w.length >= 3 && NAME_WORD.test(w)) {
-                const k = lc(w);
-                knownNames.delete(k);            // re-insert = mark as recently seen
-                knownNames.add(k);
+        const words = String(name || '').split(/[\s.,;:/|()[\]{}<>_+=*#@!?"-]+/)
+            .map(w => w.replace(TRIM_QUOTES, '')).filter(Boolean);
+        words.forEach((w, i) => {
+            if (w.length < 2 || !HAS_LETTER.test(w) || (i > 0 && PARTICLES.has(lc(w)))) {
+                return;
             }
-        }
+            addNameWord(w);
+            if (HAS_DIGIT.test(w)) {             // "Klaus77" is often written "Klaus"
+                w.split(/\p{N}+/u).filter(part => part.length >= 3).forEach(addNameWord);
+            }
+        });
         while (knownNames.size > NAMES_MAX) {
             knownNames.delete(knownNames.values().next().value);
         }
     }
-    ALWAYS_KEEP.forEach(addName);
+    ALWAYS_KEEP.forEach(addNameWord);
 
-    let nameTimer;
+    const NEARBY_REFRESH = 30 * 1000;
+    const NEARBY_RETRY = 2 * 1000;               // until Sauce has answered once
+    const NEARBY_WAIT = 10 * 1000;               // translate without the list if it takes longer than this
+    let nameTimer, nearbyReady, nearbyLoaded;    // nearbyLoaded: resolves nearbyReady; null once it has
+
     async function refreshNearbyNames() {
         clearTimeout(nameTimer);
-        nameTimer = setTimeout(refreshNearbyNames, 30000);
-        if (document.hidden || prefs.target === 'off') {
+        nameTimer = setTimeout(refreshNearbyNames, NEARBY_REFRESH);
+        if (prefs.target === 'off' || (document.hidden && !nearbyLoaded)) {
             return;                                  // nothing to translate right now
         }
         try {
@@ -180,16 +198,34 @@
             for (const x of await C.rpc.getNearbyData() || []) {
                 const a = x && x.athlete;
                 if (a) {
-                    (a.sanitizedName || a.name || []).forEach(addName);
+                    addName([].concat(a.sanitizedName || a.name || []).join(' '));
                 }
             }
-        } catch(e) {/* Sauce not ready yet */}
+            nearbyLoaded?.();
+            nearbyLoaded = null;
+        } catch(e) {
+            if (nearbyLoaded) {                      // Sauce not ready yet
+                clearTimeout(nameTimer);
+                nameTimer = setTimeout(refreshNearbyNames, NEARBY_RETRY);
+            }
+        }
     }
 
+    // Resolves once nearby riders' names are known, so that messages naming them aren't sent before that.
+    function nearbyNamesReady() {
+        return (nearbyReady ||= new Promise(resolve => {
+            nearbyLoaded = resolve;
+            setTimeout(resolve, NEARBY_WAIT);
+            refreshNearbyNames();
+        }));
+    }
+
+    const isCapitalised = w => w[0] !== lc(w[0]);
+    const hasNoCase = w => lc(w) === w.toUpperCase();   // Japanese, Korean, Arabic...
     const isKeptName = w => keptSet.has(lc(w)) || ALWAYS_KEEP_LC.has(lc(w)) ||
-        // Short names (3-4 letters) must be capitalised, so common words like "mar" or "sol"
+        // Short names (2-4 letters) must be capitalised, so common words like "mar" or "sol"
         // in a Spanish message still get translated.
-        (knownNames.has(lc(w)) && (w.length >= 5 || w[0] !== lc(w[0])));
+        (knownNames.has(lc(w)) && (w.length >= 5 || isCapitalised(w) || hasNoCase(w) || HAS_DIGIT.test(w)));
     const ALWAYS_KEEP_LC = new Set(ALWAYS_KEEP.map(lc));
     const WORD = /[\p{L}\p{N}][\p{L}\p{N}'’]*/gu;
     const TOKEN = /ZQX(\d+)/g;
@@ -472,6 +508,10 @@
             return;
         }
         addName(chunk.closest('.entry')?.querySelector('.header .name')?.textContent);
+        await nearbyNamesReady();
+        if (stale()) {
+            return;
+        }
         let res;
         try {
             res = await translateKeepingNames(masked, target);
@@ -642,13 +682,13 @@
 
     function setTarget(code) {
         if (code !== prefs.target) {
+            if (prefs.target === 'off') {
+                nearbyReady = null;   // the list wasn't kept up to date while off: wait for a fresh one
+            }
             prefs.target = code;
             savePrefs();
             syncPicker();
             retranslate();
-            if (code !== 'off') {
-                refreshNearbyNames();
-            }
         }
     }
 
@@ -708,6 +748,9 @@
         const next = loadPrefs();
         const keepChanged = JSON.stringify(next.keep) !== JSON.stringify(prefs.keep);
         const targetChanged = next.target !== prefs.target;
+        if (prefs.target === 'off') {
+            nearbyReady = null;
+        }
         prefs.keep = next.keep;
         prefs.target = next.target;
         keptSet = new Set(prefs.keep.map(lc));
@@ -726,7 +769,7 @@
         for (const n of content.querySelectorAll('.entry .header .name')) {
             addName(n.textContent);
         }
-        refreshNearbyNames();
+        nearbyNamesReady();
         scan(content);
         new MutationObserver(muts => {
             for (const m of muts) {

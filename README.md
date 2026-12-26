@@ -37,10 +37,11 @@ To uninstall, quit Sauce and delete the `chat-translate` folder (or turn the mod
 
 ## Privacy
 
-To translate a message, its text is sent to Google Translate's public web endpoint. If Google refuses the request or can't be reached, the text goes to the free MyMemory translation API instead. Rider names and web addresses in a message are replaced with placeholders before sending, and nothing else is sent: no rider IDs or other data. If both services fail, the same text, with the same placeholders, is sent again up to three times. MyMemory's free tier has a daily character limit; if it's reached and Google is still unavailable after those retries, messages simply stay in their original language.
+To translate a message, its text is sent to Google Translate's public web endpoint. If Google refuses the request or can't be reached, the text goes to the free MyMemory translation API instead. Rider names the mod recognizes (see Limitations) and web addresses in a message are replaced with placeholders before sending, and nothing else is sent: no rider IDs or other data. If both services fail, the same text, with the same placeholders, is sent again up to three times. MyMemory's free tier has a daily character limit; if it's reached and Google is still unavailable after those retries, messages simply stay in their original language.
 
 ## Limitations
 
 - Language detection on very short messages ("Si?", "Ja") can guess wrong.
 - Translation quality is machine translation.
 - Emoji-only and number-only messages are skipped.
+- A rider's name is only recognized if that rider has chatted or is on Sauce's list of nearby riders, which is refreshed every 30 seconds. When the Chat window opens, messages wait up to 10 seconds for that list. These are not recognized and are sent as ordinary words: names of 2–4 letters written in lower case (such as "bo"), single letters, and names run together with other words. To protect such a word, right-click it and choose “Never translate”.
